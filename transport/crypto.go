@@ -75,7 +75,8 @@ func encryptFrame(c *cipherDirection, plain []byte) ([]byte, error) {
 	}
 	aad := append(append(append([]byte(nil), frameAAD...), c.direction), seq[:]...)
 	out := make([]byte, 10, 10+len(plain)+aead.Overhead())
-	out[0], out[1] = 0x7e, c.direction
+	out[0] = 0x7e
+	out[1] = c.direction
 	copy(out[2:], seq[:])
 	out = aead.Seal(out, nonce, plain, aad)
 	c.seq++
@@ -113,6 +114,12 @@ func decryptFrame(c *cipherDirection, frame []byte) ([]byte, error) {
 	return plain, nil
 }
 
-func equalProof(a, b []byte) bool { return len(a) == len(b) && subtle.ConstantTimeCompare(a, b) == 1 }
+func equalProof(a, b []byte) bool {
+	return len(a) == len(b) && subtle.ConstantTimeCompare(a, b) == 1
+}
 
-func randomNonce() ([]byte, error) { b := make([]byte, 16); _, err := rand.Read(b); return b, err }
+func randomNonce() ([]byte, error) {
+	b := make([]byte, 16)
+	_, err := rand.Read(b)
+	return b, err
+}

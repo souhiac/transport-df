@@ -33,7 +33,15 @@ func main() {
 		os.Exit(1)
 	}
 	secret := os.Getenv(file.SecretEnv)
-	listenerConfig := transport.Config{Address: file.Address, Secret: secret, MaxFrameBytes: file.MaxFrameBytes, MaxClientDataBytes: file.MaxClientDataBytes, MaxPacketsPerSecond: file.MaxPacketsPerSecond, Compression: file.Compression, Log: log}
+	listenerConfig := transport.Config{
+		Address:             file.Address,
+		Secret:              secret,
+		MaxFrameBytes:       file.MaxFrameBytes,
+		MaxClientDataBytes:  file.MaxClientDataBytes,
+		MaxPacketsPerSecond: file.MaxPacketsPerSecond,
+		Compression:         file.Compression,
+		Log:                 log,
+	}
 	if file.HandshakeTimeoutSeconds > 0 {
 		listenerConfig.HandshakeTimeout = time.Duration(file.HandshakeTimeoutSeconds) * time.Second
 	}

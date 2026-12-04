@@ -85,4 +85,6 @@ func readPacketID(b []byte) (byte, []byte, error) {
 	return 0, nil, errors.New("invalid packet id varint")
 }
 
-func packetBytes(id byte, payload []byte) []byte { return append([]byte{id}, payload...) }
+func packetBytes(id byte, payload []byte) []byte {
+	return append([]byte{id}, payload...)
+}

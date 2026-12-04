@@ -52,12 +52,27 @@ type Conn struct {
 }
 
 func newConn(raw net.Conn, r *bufio.Reader, meta loginMetadata, in, out *cipherDirection, cfg Config, remove func()) *Conn {
-	c := &Conn{raw: raw, r: r, meta: meta, in: in, out: out, cfg: cfg, remove: remove, closed: make(chan struct{}), inbox: make(chan []packet.Packet, 4), remote: meta.remoteAddr(raw.RemoteAddr()), resources: cfg.resources, resourcesRequired: cfg.resourcesRequired}
+	c := &Conn{
+		raw:               raw,
+		r:                 r,
+		meta:              meta,
+		in:                in,
+		out:               out,
+		cfg:               cfg,
+		remove:            remove,
+		closed:            make(chan struct{}),
+		inbox:             make(chan []packet.Packet, 4),
+		remote:            meta.remoteAddr(raw.RemoteAddr()),
+		resources:         cfg.resources,
+		resourcesRequired: cfg.resourcesRequired,
+	}
 	c.chunkRadius.Store(8)
 	return c
 }
 
-func (c *Conn) start() { go c.readLoop() }
+func (c *Conn) start() {
+	go c.readLoop()
+}
 
 func (c *Conn) readLoop() {
 	window := time.Now()
@@ -293,9 +308,65 @@ func (c *Conn) sendStartGame(data minecraft.GameData) error {
 			return err
 		}
 	}
-	structure := &packet.JigsawStructureData{StructureData: map[string]any{"processors": []map[string]any{}, "template_pools": []map[string]any{}, "jigsaws": []map[string]any{}, "structure_sets": []map[string]any{}}}
-	for _, pk := range []packet.Packet{structure, &packet.VoxelShapes{}, &packet.StartGame{
-		Difficulty: data.Difficulty, EntityUniqueID: data.EntityUniqueID, EntityRuntimeID: data.EntityRuntimeID, PlayerGameMode: data.PlayerGameMode, PlayerPosition: data.PlayerPosition, Pitch: data.Pitch, Yaw: data.Yaw, WorldSeed: data.WorldSeed, Dimension: data.Dimension, WorldSpawn: data.WorldSpawn, EditorWorldType: data.EditorWorldType, CreatedInEditor: data.CreatedInEditor, ExportedFromEditor: data.ExportedFromEditor, PersonaDisabled: data.PersonaDisabled, CustomSkinsDisabled: data.CustomSkinsDisabled, EmoteChatMuted: data.EmoteChatMuted, GameRules: data.GameRules, Time: data.Time, DayCycleLockTime: data.DayCycleLockTime, Blocks: data.CustomBlocks, AchievementsDisabled: true, Generator: 1, EducationFeaturesEnabled: true, MultiPlayerGame: true, MultiPlayerCorrelationID: uuid.NewString(), CommandsEnabled: true, WorldName: data.WorldName, LANBroadcastEnabled: true, PlayerMovementSettings: data.PlayerMovementSettings, WorldGameMode: data.WorldGameMode, Hardcore: data.Hardcore, XBLBroadcastMode: data.XBLBroadcastMode, ServerAuthoritativeInventory: data.ServerAuthoritativeInventory, PlayerPermissions: data.PlayerPermissions, Experiments: data.Experiments, ClientSideGeneration: data.ClientSideGeneration, ChatRestrictionLevel: data.ChatRestrictionLevel, DisablePlayerInteractions: data.DisablePlayerInteractions, BaseGameVersion: data.BaseGameVersion, GameVersion: protocol.CurrentVersion, UseBlockNetworkIDHashes: data.UseBlockNetworkIDHashes, PropertyData: data.PropertyData}, &packet.ItemRegistry{Items: data.Items}} {
+	structure := &packet.JigsawStructureData{
+		StructureData: map[string]any{
+			"processors":     []map[string]any{},
+			"template_pools": []map[string]any{},
+			"jigsaws":        []map[string]any{},
+			"structure_sets": []map[string]any{},
+		},
+	}
+	startGame := &packet.StartGame{
+		Difficulty:                   data.Difficulty,
+		EntityUniqueID:               data.EntityUniqueID,
+		EntityRuntimeID:              data.EntityRuntimeID,
+		PlayerGameMode:               data.PlayerGameMode,
+		PlayerPosition:               data.PlayerPosition,
+		Pitch:                        data.Pitch,
+		Yaw:                          data.Yaw,
+		WorldSeed:                    data.WorldSeed,
+		Dimension:                    data.Dimension,
+		WorldSpawn:                   data.WorldSpawn,
+		EditorWorldType:              data.EditorWorldType,
+		CreatedInEditor:              data.CreatedInEditor,
+		ExportedFromEditor:           data.ExportedFromEditor,
+		PersonaDisabled:              data.PersonaDisabled,
+		CustomSkinsDisabled:          data.CustomSkinsDisabled,
+		EmoteChatMuted:               data.EmoteChatMuted,
+		GameRules:                    data.GameRules,
+		Time:                         data.Time,
+		DayCycleLockTime:             data.DayCycleLockTime,
+		Blocks:                       data.CustomBlocks,
+		AchievementsDisabled:         true,
+		Generator:                    1,
+		EducationFeaturesEnabled:     true,
+		MultiPlayerGame:              true,
+		MultiPlayerCorrelationID:     uuid.NewString(),
+		CommandsEnabled:              true,
+		WorldName:                    data.WorldName,
+		LANBroadcastEnabled:          true,
+		PlayerMovementSettings:       data.PlayerMovementSettings,
+		WorldGameMode:                data.WorldGameMode,
+		Hardcore:                     data.Hardcore,
+		XBLBroadcastMode:             data.XBLBroadcastMode,
+		ServerAuthoritativeInventory: data.ServerAuthoritativeInventory,
+		PlayerPermissions:            data.PlayerPermissions,
+		Experiments:                  data.Experiments,
+		ClientSideGeneration:         data.ClientSideGeneration,
+		ChatRestrictionLevel:         data.ChatRestrictionLevel,
+		DisablePlayerInteractions:    data.DisablePlayerInteractions,
+		BaseGameVersion:              data.BaseGameVersion,
+		GameVersion:                  protocol.CurrentVersion,
+		UseBlockNetworkIDHashes:      data.UseBlockNetworkIDHashes,
+		PropertyData:                 data.PropertyData,
+	}
+	packets := []packet.Packet{
+		structure,
+		&packet.VoxelShapes{},
+		startGame,
+		&packet.ItemRegistry{Items: data.Items},
+	}
+	for _, pk := range packets {
 		if err := c.WritePacket(pk); err != nil {
 			return err
 		}
@@ -306,7 +377,13 @@ func (c *Conn) sendStartGame(data minecraft.GameData) error {
 func (c *Conn) sendResourcePackInfo() error {
 	info := &packet.ResourcePacksInfo{TexturePackRequired: c.resourcesRequired}
 	for _, pack := range c.resources {
-		x := protocol.TexturePackInfo{UUID: pack.UUID(), Version: pack.Version(), Size: uint64(pack.Len()), DownloadURL: pack.DownloadURL(), HasScripts: pack.HasScripts()}
+		x := protocol.TexturePackInfo{
+			UUID:        pack.UUID(),
+			Version:     pack.Version(),
+			Size:        uint64(pack.Len()),
+			DownloadURL: pack.DownloadURL(),
+			HasScripts:  pack.HasScripts(),
+		}
 		if pack.Encrypted() {
 			x.ContentKey = pack.ContentKey()
 			x.ContentIdentity = pack.Manifest().Header.UUID.String()
@@ -345,9 +422,18 @@ func (c *Conn) waitResourcePacks(ctx context.Context) error {
 					return err
 				}
 			case packet.PackResponseAllPacksDownloaded:
-				stack := &packet.ResourcePackStack{TexturePackRequired: c.resourcesRequired, BaseGameVersion: protocol.CurrentVersion, Experiments: []protocol.ExperimentData{{Name: "cameras", Enabled: true}}}
+				stack := &packet.ResourcePackStack{
+					TexturePackRequired: c.resourcesRequired,
+					BaseGameVersion:     protocol.CurrentVersion,
+					Experiments: []protocol.ExperimentData{
+						{Name: "cameras", Enabled: true},
+					},
+				}
 				for _, pack := range c.resources {
-					stack.TexturePacks = append(stack.TexturePacks, protocol.StackResourcePack{UUID: pack.UUID().String(), Version: pack.Version()})
+					stack.TexturePacks = append(stack.TexturePacks, protocol.StackResourcePack{
+						UUID:    pack.UUID().String(),
+						Version: pack.Version(),
+					})
 				}
 				if err := c.sendPacket(stack); err != nil {
 					return err
@@ -384,7 +470,14 @@ func (c *Conn) sendResourcePackDataInfo() error {
 	pack := c.downloadPacks[c.downloadIndex]
 	chunkSize := uint32(1 << 20)
 	hash := pack.Checksum()
-	return c.sendPacket(&packet.ResourcePackDataInfo{UUID: pack.UUID().String() + "_" + pack.Version(), DataChunkSize: chunkSize, ChunkCount: uint32(pack.DataChunkCount(int(chunkSize))), Size: uint64(pack.Len()), Hash: hash[:], PackType: packet.ResourcePackTypeResources})
+	return c.sendPacket(&packet.ResourcePackDataInfo{
+		UUID:          pack.UUID().String() + "_" + pack.Version(),
+		DataChunkSize: chunkSize,
+		ChunkCount:    uint32(pack.DataChunkCount(int(chunkSize))),
+		Size:          uint64(pack.Len()),
+		Hash:          hash[:],
+		PackType:      packet.ResourcePackTypeResources,
+	})
 }
 
 func (c *Conn) sendResourcePackChunk(req *packet.ResourcePackChunkRequest) error {
@@ -410,7 +503,13 @@ func (c *Conn) sendResourcePackChunk(req *packet.ResourcePackChunkRequest) error
 		return err
 	}
 	data = data[:n]
-	if err := c.sendPacket(&packet.ResourcePackChunkData{UUID: req.UUID, ChunkIndex: uint32(req.ChunkIndex), DataOffset: offset, Data: data}); err != nil {
+	err = c.sendPacket(&packet.ResourcePackChunkData{
+		UUID:       req.UUID,
+		ChunkIndex: uint32(req.ChunkIndex),
+		DataOffset: offset,
+		Data:       data,
+	})
+	if err != nil {
 		return err
 	}
 	c.downloadChunk++
@@ -424,14 +523,33 @@ func (c *Conn) sendResourcePackChunk(req *packet.ResourcePackChunkRequest) error
 	return nil
 }
 
-func (c *Conn) IdentityData() login.IdentityData { return c.meta.Identity }
-func (c *Conn) ClientData() login.ClientData     { return c.meta.Client }
-func (c *Conn) ClientCacheEnabled() bool         { return c.cacheEnabled.Load() }
-func (c *Conn) ChunkRadius() int                 { return int(c.chunkRadius.Load()) }
-func (c *Conn) Latency() time.Duration           { return time.Duration(c.latency.Load()) }
-func (c *Conn) RemoteAddr() net.Addr             { return c.remote }
+func (c *Conn) IdentityData() login.IdentityData {
+	return c.meta.Identity
+}
 
-func (c *Conn) Flush() error { return nil }
+func (c *Conn) ClientData() login.ClientData {
+	return c.meta.Client
+}
+
+func (c *Conn) ClientCacheEnabled() bool {
+	return c.cacheEnabled.Load()
+}
+
+func (c *Conn) ChunkRadius() int {
+	return int(c.chunkRadius.Load())
+}
+
+func (c *Conn) Latency() time.Duration {
+	return time.Duration(c.latency.Load())
+}
+
+func (c *Conn) RemoteAddr() net.Addr {
+	return c.remote
+}
+
+func (c *Conn) Flush() error {
+	return nil
+}
 
 func (c *Conn) ReadPacket() (packet.Packet, error) {
 	for {
@@ -465,7 +583,9 @@ func (c *Conn) WritePacket(pk packet.Packet) error {
 	return c.sendBody(packetBytes(ForwardPacketID, batch))
 }
 
-func (c *Conn) sendPacket(pk packet.Packet) error { return c.WritePacket(pk) }
+func (c *Conn) sendPacket(pk packet.Packet) error {
+	return c.WritePacket(pk)
+}
 
 func (c *Conn) Close() error {
 	var err error

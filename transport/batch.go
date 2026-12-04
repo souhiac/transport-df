@@ -21,22 +21,34 @@ const (
 
 type zstdBatchCompression struct{}
 
-var zstdEncoders = sync.Pool{New: func() any {
-	e, err := zstd.NewWriter(nil)
-	if err != nil {
-		panic(err)
-	}
-	return e
-}}
-var zstdDecoders = sync.Pool{New: func() any {
-	d, err := zstd.NewReader(nil, zstd.WithDecoderMaxMemory(uint64(maxBatchBytes)*2), zstd.WithDecoderConcurrency(1))
-	if err != nil {
-		panic(err)
-	}
-	return d
-}}
+var zstdEncoders = sync.Pool{
+	New: func() any {
+		e, err := zstd.NewWriter(nil)
+		if err != nil {
+			panic(err)
+		}
+		return e
+	},
+}
 
-func (*zstdBatchCompression) EncodeCompression() uint16 { return uint16(compressionZstd) }
+var zstdDecoders = sync.Pool{
+	New: func() any {
+		d, err := zstd.NewReader(
+			nil,
+			zstd.WithDecoderMaxMemory(uint64(maxBatchBytes)*2),
+			zstd.WithDecoderConcurrency(1),
+		)
+		if err != nil {
+			panic(err)
+		}
+		return d
+	},
+}
+
+func (*zstdBatchCompression) EncodeCompression() uint16 {
+	return uint16(compressionZstd)
+}
+
 func (*zstdBatchCompression) Compress(b []byte) ([]byte, error) {
 	e := zstdEncoders.Get().(*zstd.Encoder)
 	out := e.EncodeAll(b, nil)
@@ -66,7 +78,9 @@ var (
 	zstdCompression packet.Compression = &zstdBatchCompression{}
 )
 
-func init() { packet.RegisterCompression(zstdCompression) }
+func init() {
+	packet.RegisterCompression(zstdCompression)
+}
 
 func decodeBatch(data []byte, maxBytes int, shieldID int32) ([]packet.Packet, error) {
 	if len(data) < 3 || len(data) > DefaultMaxFrameBytes {

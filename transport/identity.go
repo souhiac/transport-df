@@ -77,7 +77,11 @@ func parseLogin(payload []byte, maxClientData int) (loginMetadata, error) {
 	if xuid == "" {
 		return loginMetadata{}, fmt.Errorf("missing Xbox Live XUID")
 	}
-	identity := login.IdentityData{XUID: xuid, Identity: UUIDFromXUID(xuid).String(), DisplayName: name}
+	identity := login.IdentityData{
+		XUID:        xuid,
+		Identity:    UUIDFromXUID(xuid).String(),
+		DisplayName: name,
+	}
 	if err := identity.Validate(); err != nil {
 		return loginMetadata{}, fmt.Errorf("invalid forwarded identity: %w", err)
 	}
@@ -95,7 +99,13 @@ func parseLogin(payload []byte, maxClientData int) (loginMetadata, error) {
 	if err := client.Validate(); err != nil {
 		return loginMetadata{}, fmt.Errorf("invalid forwarded client data: %w", err)
 	}
-	return loginMetadata{IP: ip, Port: port, Protocol: proto, Identity: identity, Client: client}, nil
+	return loginMetadata{
+		IP:       ip,
+		Port:     port,
+		Protocol: proto,
+		Identity: identity,
+		Client:   client,
+	}, nil
 }
 
 func (m loginMetadata) remoteAddr(fallback net.Addr) net.Addr {
@@ -125,6 +135,7 @@ func (r *byteReader) take(n int) ([]byte, error) {
 	r.i += n
 	return v, nil
 }
+
 func (r *byteReader) u8() (byte, error) {
 	b, e := r.take(1)
 	if e != nil {
@@ -132,6 +143,7 @@ func (r *byteReader) u8() (byte, error) {
 	}
 	return b[0], nil
 }
+
 func (r *byteReader) u16() (uint16, error) {
 	b, e := r.take(2)
 	if e != nil {
@@ -139,6 +151,7 @@ func (r *byteReader) u16() (uint16, error) {
 	}
 	return binary.BigEndian.Uint16(b), nil
 }
+
 func (r *byteReader) u32() (uint32, error) {
 	b, e := r.take(4)
 	if e != nil {
@@ -146,6 +159,7 @@ func (r *byteReader) u32() (uint32, error) {
 	}
 	return binary.BigEndian.Uint32(b), nil
 }
+
 func (r *byteReader) sizedString16() (string, error) {
 	n, e := r.u16()
 	if e != nil {

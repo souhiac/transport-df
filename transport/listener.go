@@ -27,7 +27,15 @@ type Listener struct {
 }
 
 func newListener(l net.Listener, c Config) *Listener {
-	x := &Listener{net: l, cfg: c, done: make(chan struct{}), accepted: make(chan *Conn, 128), handshakes: make(chan struct{}, 128), conns: map[net.Conn]struct{}{}, players: map[net.Conn]struct{}{}}
+	x := &Listener{
+		net:        l,
+		cfg:        c,
+		done:       make(chan struct{}),
+		accepted:   make(chan *Conn, 128),
+		handshakes: make(chan struct{}, 128),
+		conns:      map[net.Conn]struct{}{},
+		players:    map[net.Conn]struct{}{},
+	}
 	go x.acceptLoop()
 	return x
 }
@@ -214,7 +222,9 @@ func (l *Listener) remove(c net.Conn) {
 	l.mu.Unlock()
 }
 
-func (l *Listener) RemoteAddr() net.Addr { return l.net.Addr() }
+func (l *Listener) RemoteAddr() net.Addr {
+	return l.net.Addr()
+}
 
 func writeLatencyPayload(timestamp int64, upstream, downstream int32) []byte {
 	b := make([]byte, 16)
