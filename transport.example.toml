@@ -1,0 +1,12 @@
+# Backend TCP address. Restrict it to localhost/private interfaces.
+address = "127.0.0.1:19133"
+
+# Name of the environment variable containing the shared Transport v2 secret.
+secret-env = "SOUHI_TRANSPORT_SECRET"
+
+handshake-timeout-seconds = 5
+spawn-timeout-seconds = 60
+max-frame-bytes = 2097152
+max-client-data-bytes = 2097152
+max-packets-per-second = 750
+compression = "zlib" # zlib (raw DEFLATE), zstd, none
