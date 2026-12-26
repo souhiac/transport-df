@@ -26,6 +26,7 @@ jobs:
           CGO_ENABLED: '0'
           GOARCH: amd64
         run: |
+          set -euo pipefail
           mkdir -p dist
           for os in linux windows; do
             suffix=""
@@ -33,8 +34,30 @@ jobs:
             GOOS="$os" go build -trimpath -mod=readonly -o "dist/transport-df$suffix" ./cmd/transport-df
             GOOS="$os" go build -trimpath -mod=readonly -modfile=compat/2225.mod -o "dist/transport-df-2225$suffix" ./cmd/transport-df
           done
-          cp transport.example.toml dist/
-          (cd dist && sha256sum transport-df* transport.example.toml > SHA256SUMS.txt)
+          for binary in dist/transport-df*; do
+            metadata="$(go version -m "$binary")"
+            grep -F "vcs.revision=$GITHUB_SHA" <<< "$metadata"
+            grep -F 'vcs.modified=false' <<< "$metadata"
+          done
+          cp LICENSE transport.example.toml dist/
+          for os in linux windows; do
+            for mod in go.mod compat/2225.mod; do
+              GOOS="$os" go list -mod=readonly -modfile="$mod" -deps \
+                -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}}|{{.Dir}}{{end}}{{end}}' ./cmd/transport-df
+            done
+          done | LC_ALL=C sort -u > "$RUNNER_TEMP/transport-modules.txt"
+          {
+            go version
+            cat "$(go env GOROOT)/LICENSE"
+            while IFS='|' read -r module dir; do
+              [[ -n "$module" ]] || continue
+              printf '\n\n%s\n\n' "$module"
+              for file in "$dir"/{LICENSE,LICENSE.txt,LICENSE.md,NOTICE}; do
+                if [[ -f "$file" ]]; then cat "$file"; fi
+              done
+            done < "$RUNNER_TEMP/transport-modules.txt"
+          } > dist/THIRD_PARTY_NOTICES.txt
+          (cd dist && sha256sum transport-df* transport.example.toml LICENSE THIRD_PARTY_NOTICES.txt > SHA256SUMS.txt)
       - uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true

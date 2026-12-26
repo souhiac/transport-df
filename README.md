@@ -179,6 +179,7 @@ Format Go sources with `gofmt`. GitHub Actions checks formatting and runs these 
 
 Download a launcher and `transport.example.toml` from the [release page](https://github.com/souhiac/transport-df/releases).
 Check both files against `SHA256SUMS.txt`. On Linux, make the launcher executable.
+The release also includes `LICENSE` and `THIRD_PARTY_NOTICES.txt`.
 
 | Bedrock protocol | Linux amd64 | Windows amd64 |
 |---|---|---|
