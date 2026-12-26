@@ -177,8 +177,17 @@ Format Go sources with `gofmt`. GitHub Actions checks formatting and runs these 
 
 ## Releases
 
-The build and release workflows also test protocol 2225. The published binary
-uses the default module file for 2259. Build 2225 separately as shown above.
+Download a launcher and `transport.example.toml` from the [release page](https://github.com/souhiac/transport-df/releases).
+Check both files against `SHA256SUMS.txt`. On Linux, make the launcher executable.
+
+| Bedrock protocol | Linux amd64 | Windows amd64 |
+|---|---|---|
+| 2259 (1.26.70) | `transport-df` | `transport-df.exe` |
+| 2225 (1.26.60) | `transport-df-2225` | `transport-df-2225.exe` |
+
+Copy the example to `transport.toml` and configure the shared key as described above.
+Each launcher includes [Souhi-DF](https://github.com/souhiac/souhi-df).
+Set `enable-souhi = true` only when the proxy runs Souhi.
 
 ## License
 

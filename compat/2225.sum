@@ -85,8 +85,8 @@ github.com/sandertv/gophertunnel v1.63.0 h1:18s5x1fKqt8JHh1hz+xuNAsQwJWPIKkOv6sN
 github.com/sandertv/gophertunnel v1.63.0/go.mod h1:hOjJWwzgmTw/Di+cYKVyoDxVtQINwqHVAYtgmTLo15A=
 github.com/segmentio/fasthash v1.0.3 h1:EI9+KE1EwvMLBWwjpRDc+fEM+prwxDYbslddQGtrmhM=
 github.com/segmentio/fasthash v1.0.3/go.mod h1:waKX8l2N8yckOgmSsXJi7x1ZfdKZ4x7KRMzBtS3oedY=
-github.com/souhiac/souhi-df v0.0.0-20261226013953-cd44faf361df h1:s/7qwJ9e87W9p4L1ViWAyiSj4iRMdq88QxWlTMcBiL4=
-github.com/souhiac/souhi-df v0.0.0-20261226013953-cd44faf361df/go.mod h1:g25hmDd03LhSd9vLsPC0IAr/fCMjA5OXTylQokzRzn8=
+github.com/souhiac/souhi-df v0.1.0 h1:FcMMwldRlmHWMO1OJO9//YBkcUxSNdMRlaVQ5/nAIds=
+github.com/souhiac/souhi-df v0.1.0/go.mod h1:g25hmDd03LhSd9vLsPC0IAr/fCMjA5OXTylQokzRzn8=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
 github.com/wlynxg/anet v0.0.5 h1:J3VJGi1gvo0JwZ/P1/Yc/8p63SoW98B5dHkYDmpgvvU=
