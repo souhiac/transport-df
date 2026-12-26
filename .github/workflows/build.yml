@@ -28,6 +28,9 @@ jobs:
       - name: Test
         run: go test ./...
 
+      - name: Test Bedrock 1.26.60
+        run: go test -mod=readonly -modfile=compat/2225.mod ./...
+
       - name: Race test
         run: go test -race ./...
 

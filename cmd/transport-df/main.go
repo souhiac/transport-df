@@ -10,6 +10,7 @@ import (
 
 	"github.com/df-mc/dragonfly/server"
 	"github.com/pelletier/go-toml"
+	souhidf "github.com/souhiac/souhi-df"
 	"github.com/souhiac/transport-df/transport"
 )
 
@@ -22,6 +23,7 @@ type fileConfig struct {
 	MaxClientDataBytes      int    `toml:"max-client-data-bytes"`
 	MaxPacketsPerSecond     int    `toml:"max-packets-per-second"`
 	Compression             string `toml:"compression"`
+	EnableSouhi             bool   `toml:"enable-souhi"`
 }
 
 func main() {
@@ -61,11 +63,20 @@ func main() {
 	}
 	// This server is a proxy backend. Keep the public RakNet listener disabled so
 	// all players enter through the authenticated Transport listener.
-	conf.Listeners = []func(server.Config) (server.Listener, error){transport.ListenerFunc(listenerConfig)}
+	var bridge souhidf.Bridge
+	open := transport.ListenerFunc(listenerConfig)
+	if file.EnableSouhi {
+		open = bridge.Wrap(open)
+		log.Info("Enabled Souhi-DF for the authenticated Transport listener")
+	}
+	conf.Listeners = []func(server.Config) (server.Listener, error){open}
 	srv := conf.New()
 	srv.CloseOnProgramEnd()
 	srv.Listen()
-	for range srv.Accept() {
+	for p := range srv.Accept() {
+		if file.EnableSouhi && !bridge.Attach(p) {
+			p.Disconnect("Souhi connection unavailable.")
+		}
 	}
 }
 

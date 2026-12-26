@@ -107,6 +107,31 @@ func TestTransportHandshakeAuthenticatesBeforeLogin(t *testing.T) {
 		}
 		result <- c
 	}()
+	loginTestPeer(t, clientSide, cfg)
+	select {
+	case c := <-result:
+		defer c.Close()
+		if c.IdentityData().Identity != UUIDFromXUID("253542493219").String() {
+			t.Fatalf("identity=%s", c.IdentityData().Identity)
+		}
+	case err := <-errResult:
+		t.Fatal(err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("handshake timed out")
+	}
+}
+
+type testPeer struct {
+	net.Conn
+	reader           *bufio.Reader
+	sender, receiver *cipherDirection
+	pool             packet.Pool
+	seen             map[uint32]int
+}
+
+func loginTestPeer(t *testing.T, clientSide net.Conn, cfg Config) *testPeer {
+	t.Helper()
+	reader := bufio.NewReader(clientSide)
 	clientNonce := bytes.Repeat([]byte{9}, 16)
 	handshake := []byte{ProtocolVersion, CapabilityEncryption}
 	handshake = append(handshake, clientNonce...)
@@ -114,7 +139,7 @@ func TestTransportHandshakeAuthenticatesBeforeLogin(t *testing.T) {
 	if err := writeFrame(clientSide, packetBytes(HandshakePacketID, handshake), cfg.MaxFrameBytes); err != nil {
 		t.Fatal(err)
 	}
-	response, err := readFrame(bufio.NewReader(clientSide), cfg.MaxFrameBytes)
+	response, err := readFrame(reader, cfg.MaxFrameBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +157,7 @@ func TestTransportHandshakeAuthenticatesBeforeLogin(t *testing.T) {
 	if !equalProof(p[34:], handshakeProof(cfg.Secret, "server", p[0], p[1], clientNonce, serverNonce)) {
 		t.Fatal("server proof mismatch")
 	}
-	c2s, _ := deriveKeys(cfg.Secret, clientNonce, serverNonce)
+	c2s, s2c := deriveKeys(cfg.Secret, clientNonce, serverNonce)
 	sender := &cipherDirection{key: c2s, direction: 0}
 	enc, err := encryptFrame(sender, packetBytes(LoginPacketID, testLoginPayload(t)))
 	if err != nil {
@@ -141,17 +166,7 @@ func TestTransportHandshakeAuthenticatesBeforeLogin(t *testing.T) {
 	if err := writeFrame(clientSide, enc, cfg.MaxFrameBytes); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case c := <-result:
-		defer c.Close()
-		if c.IdentityData().Identity != UUIDFromXUID("253542493219").String() {
-			t.Fatalf("identity=%s", c.IdentityData().Identity)
-		}
-	case err := <-errResult:
-		t.Fatal(err)
-	case <-time.After(5 * time.Second):
-		t.Fatal("handshake timed out")
-	}
+	return &testPeer{clientSide, reader, sender, &cipherDirection{key: s2c, direction: 1}, packet.NewServerPool(), make(map[uint32]int)}
 }
 
 func TestTCPListenerAcceptsAuthenticatedBackend(t *testing.T) {
@@ -173,37 +188,7 @@ func TestTCPListenerAcceptsAuthenticatedBackend(t *testing.T) {
 	if err := client.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	reader := bufio.NewReader(client)
-	clientNonce := bytes.Repeat([]byte{7}, 16)
-	handshake := []byte{ProtocolVersion, CapabilityEncryption}
-	handshake = append(handshake, clientNonce...)
-	handshake = append(handshake, handshakeProof(cfg.Secret, "client", ProtocolVersion, CapabilityEncryption, clientNonce)...)
-	if err := writeFrame(client, packetBytes(HandshakePacketID, handshake), cfg.MaxFrameBytes); err != nil {
-		t.Fatal(err)
-	}
-	response, err := readFrame(reader, cfg.MaxFrameBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, payload, err := readPacketID(response)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(payload) != 66 {
-		t.Fatalf("handshake response payload length=%d", len(payload))
-	}
-	serverNonce := payload[18:34]
-	if !equalProof(payload[34:], handshakeProof(cfg.Secret, "server", payload[0], payload[1], clientNonce, serverNonce)) {
-		t.Fatal("invalid server handshake proof")
-	}
-	c2s, _ := deriveKeys(cfg.Secret, clientNonce, serverNonce)
-	frame, err := encryptFrame(&cipherDirection{key: c2s, direction: 0}, packetBytes(LoginPacketID, testLoginPayload(t)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := writeFrame(client, frame, cfg.MaxFrameBytes); err != nil {
-		t.Fatal(err)
-	}
+	loginTestPeer(t, client, cfg)
 	select {
 	case c := <-l.accepted:
 		defer c.Close()
@@ -240,6 +225,27 @@ func TestListenerCloseClosesActiveConnections(t *testing.T) {
 	}
 }
 
+func TestWaterdogForwardPacket(t *testing.T) {
+	// A real ForwardPacket payload has no RakNet batch header. The length
+	// includes the two-byte Bedrock ID and the WorldReady epoch and ACK.
+	wire := []byte{0xff, 4, 0xfc, 3, 1, 0}
+	packets, err := decodeBatch(wire, maxBatchBytes, 0, packet.NewClientPool())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready, ok := packets[0].(*packet.Unknown)
+	if !ok || ready.ID() != 0x1fc || !bytes.Equal(ready.Payload, []byte{1, 0}) {
+		t.Fatalf("unexpected WorldReady packet: %#v", packets)
+	}
+	got, err := encodeBatch(packets, "none", 0)
+	if err != nil || !bytes.Equal(got, wire) {
+		t.Fatalf("encoded ForwardPacket = %x, err = %v", got, err)
+	}
+	if _, err := decodeBatch(append([]byte{0xfe}, wire...), maxBatchBytes, 0, packet.NewClientPool()); err == nil {
+		t.Fatal("accepted a second batch header")
+	}
+}
+
 func TestBatchCodecModes(t *testing.T) {
 	if registered, ok := packet.CompressionByID(uint16(compressionZlib)); !ok || registered != packet.FlateCompression {
 		t.Fatal("transport replaced gophertunnel's process-wide raw-DEFLATE codec")
@@ -251,7 +257,10 @@ func TestBatchCodecModes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := decodeBatch(batch, maxBatchBytes, 0)
+			if want := map[string]byte{"zlib": 0, "zstd": 0xfe, "none": 0xff}[mode]; batch[0] != want {
+				t.Fatalf("compression byte = %#x, want %#x", batch[0], want)
+			}
+			got, err := decodeBatch(batch, maxBatchBytes, 0, packet.NewClientPool())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -284,7 +293,7 @@ func TestLoginMetadataAndPMUUID(t *testing.T) {
 	if meta.Identity.Identity != UUIDFromXUID(meta.Identity.XUID).String() {
 		t.Fatalf("identity=%s", meta.Identity.Identity)
 	}
-	if meta.Identity.DisplayName != "Tester" || meta.Client.GameVersion != "1.26.60" {
+	if meta.Identity.DisplayName != "Tester" || meta.Client.GameVersion != protocol.CurrentVersion {
 		t.Fatalf("metadata lost: %#v %#v", meta.Identity, meta.Client)
 	}
 	_, err = decompressClientData([]byte{1, 2, 3}, 1024)
@@ -295,7 +304,7 @@ func TestLoginMetadataAndPMUUID(t *testing.T) {
 
 func testLoginPayload(t *testing.T) []byte {
 	t.Helper()
-	clientJSON := []byte(`{"DeviceOS":7,"GameVersion":"1.26.60","LanguageCode":"en_US","SkinResourcePatch":"e30=","SkinID":"test","UIProfile":0}`)
+	clientJSON := []byte(`{"DeviceOS":7,"GameVersion":"` + protocol.CurrentVersion + `","LanguageCode":"en_US","SkinResourcePatch":"e30=","SkinID":"test","UIProfile":0}`)
 	var compressed bytes.Buffer
 	zw := zlib.NewWriter(&compressed)
 	_, _ = zw.Write(clientJSON)
@@ -348,8 +357,6 @@ func TestStartGameSessionState(t *testing.T) {
 	go func() {
 		result <- c.StartGameContext(context.Background(), minecraft.GameData{EntityRuntimeID: 1, EntityUniqueID: 1, WorldName: "Test"})
 	}()
-	sendBatch(&packet.ResourcePackClientResponse{Response: packet.PackResponseAllPacksDownloaded})
-	sendBatch(&packet.ResourcePackClientResponse{Response: packet.PackResponseCompleted})
 	sendBatch(&packet.RequestChunkRadius{ChunkRadius: 8}, &packet.SetLocalPlayerAsInitialised{EntityRuntimeID: 1})
 	select {
 	case err := <-result:

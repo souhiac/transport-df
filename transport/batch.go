@@ -82,37 +82,26 @@ func init() {
 	packet.RegisterCompression(zstdCompression)
 }
 
-func decodeBatch(data []byte, maxBytes int, shieldID int32) ([]packet.Packet, error) {
-	if len(data) < 3 || len(data) > DefaultMaxFrameBytes {
-		return nil, fmt.Errorf("invalid Bedrock batch size")
-	}
-	if data[0] != 0xfe {
-		return nil, fmt.Errorf("Bedrock batch header %02x is unsupported", data[0])
-	}
-	var compression packet.Compression
-	switch data[1] {
-	case compressionNone:
-		compression = packet.NopCompression
-	case compressionZlib:
-		compression = zlibCompression
-	case compressionZstd:
-		compression = zstdCompression
-	default:
-		return nil, fmt.Errorf("unsupported Bedrock compression id %02x", data[1])
-	}
-	d := packet.NewDecoder(bytes.NewReader(data))
-	d.EnableCompression(compression, maxBytes)
-	frames, err := d.Decode()
+// Waterdog's ForwardPacket already frames the batch. Its first byte is the
+// compression algorithm, even for zstd (0xfe), never a separate RakNet header.
+type forwardBatch struct {
+	*bytes.Buffer
+}
+
+func (*forwardBatch) BatchHeader() []byte { return nil }
+
+func (b *forwardBatch) ReadPacket() ([]byte, error) {
+	return b.Next(b.Len()), nil
+}
+
+func decodeBatch(data []byte, maxBytes int, shieldID int32, pool packet.Pool) ([]packet.Packet, error) {
+	frames, err := splitBatch(data, maxBytes)
 	if err != nil {
-		return nil, fmt.Errorf("decode Bedrock batch: %w", err)
+		return nil, err
 	}
-	if len(frames) == 0 || len(frames) > maxPacketsPerBatch {
-		return nil, fmt.Errorf("Bedrock batch packet count %d exceeds limit %d", len(frames), maxPacketsPerBatch)
-	}
-	pool := packet.NewClientPool()
 	out := make([]packet.Packet, 0, len(frames))
 	for _, frame := range frames {
-		pk, err := decodePacket(frame, pool, shieldID)
+		pk, err := decodePacket(frame, pool, shieldID, true)
 		if err != nil {
 			return nil, err
 		}
@@ -121,7 +110,34 @@ func decodeBatch(data []byte, maxBytes int, shieldID int32) ([]packet.Packet, er
 	return out, nil
 }
 
-func decodePacket(frame []byte, pool packet.Pool, shieldID int32) (pk packet.Packet, err error) {
+func splitBatch(data []byte, maxBytes int) ([][]byte, error) {
+	if len(data) < 3 || len(data) > DefaultMaxFrameBytes {
+		return nil, fmt.Errorf("invalid Bedrock batch size")
+	}
+	var compression packet.Compression
+	switch data[0] {
+	case compressionNone:
+		compression = packet.NopCompression
+	case compressionZlib:
+		compression = zlibCompression
+	case compressionZstd:
+		compression = zstdCompression
+	default:
+		return nil, fmt.Errorf("unsupported Bedrock compression id %02x", data[0])
+	}
+	d := packet.NewDecoder(&forwardBatch{bytes.NewBuffer(data)})
+	d.EnableCompression(compression, maxBytes)
+	frames, err := d.Decode()
+	if err != nil {
+		return nil, fmt.Errorf("decode Bedrock batch: %w", err)
+	}
+	if len(frames) == 0 || len(frames) > maxPacketsPerBatch {
+		return nil, fmt.Errorf("Bedrock batch packet count %d exceeds limit %d", len(frames), maxPacketsPerBatch)
+	}
+	return frames, nil
+}
+
+func decodePacket(frame []byte, pool packet.Pool, shieldID int32, limits bool) (pk packet.Packet, err error) {
 	defer func() {
 		if v := recover(); v != nil {
 			err = fmt.Errorf("decode Bedrock packet: %v", v)
@@ -138,7 +154,7 @@ func decodePacket(frame []byte, pool packet.Pool, shieldID int32) (pk packet.Pac
 	} else {
 		pk = factory()
 	}
-	reader := protocol.NewReader(r, shieldID, true)
+	reader := protocol.NewReader(r, shieldID, limits)
 	pk.Marshal(reader)
 	if r.Len() != 0 {
 		return nil, fmt.Errorf("Bedrock packet %d has %d trailing bytes", id, r.Len())
@@ -174,8 +190,8 @@ func encodeBatch(packets []packet.Packet, mode string, shieldID int32) ([]byte, 
 	default:
 		return nil, fmt.Errorf("unknown compression mode %q", mode)
 	}
-	var batch bytes.Buffer
-	e := packet.NewEncoder(&batch)
+	batch := &forwardBatch{new(bytes.Buffer)}
+	e := packet.NewEncoder(batch)
 	e.EnableCompression(compression, 0)
 	if err := e.Encode(wire); err != nil {
 		return nil, err

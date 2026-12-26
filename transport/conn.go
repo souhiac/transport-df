@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -19,52 +18,43 @@ import (
 	"github.com/sandertv/gophertunnel/minecraft/protocol"
 	"github.com/sandertv/gophertunnel/minecraft/protocol/login"
 	"github.com/sandertv/gophertunnel/minecraft/protocol/packet"
-	"github.com/sandertv/gophertunnel/minecraft/resource"
 )
 
 type Conn struct {
-	raw               net.Conn
-	r                 *bufio.Reader
-	meta              loginMetadata
-	in                *cipherDirection
-	out               *cipherDirection
-	cfg               Config
-	remove            func()
-	writeMu           sync.Mutex
-	closeOnce         sync.Once
-	closed            chan struct{}
-	inbox             chan []packet.Packet
-	current           []packet.Packet
-	early             []packet.Packet
-	remote            net.Addr
-	started           atomic.Bool
-	chunkRadius       atomic.Int32
-	cacheEnabled      atomic.Bool
-	latency           atomic.Int64
-	pendingPing       atomic.Int64
-	shieldID          atomic.Int32
-	gameData          minecraft.GameData
-	resources         []*resource.Pack
-	resourcesRequired bool
-	downloadPacks     []*resource.Pack
-	downloadIndex     int
-	downloadChunk     uint32
+	raw          net.Conn
+	r            *bufio.Reader
+	meta         loginMetadata
+	in           *cipherDirection
+	out          *cipherDirection
+	cfg          Config
+	remove       func()
+	writeMu      sync.Mutex
+	closeOnce    sync.Once
+	closed       chan struct{}
+	inbox        chan []packet.Packet
+	current      []packet.Packet
+	early        []packet.Packet
+	remote       net.Addr
+	started      atomic.Bool
+	chunkRadius  atomic.Int32
+	cacheEnabled atomic.Bool
+	latency      atomic.Int64
+	pendingPing  atomic.Int64
+	shieldID     atomic.Int32
 }
 
 func newConn(raw net.Conn, r *bufio.Reader, meta loginMetadata, in, out *cipherDirection, cfg Config, remove func()) *Conn {
 	c := &Conn{
-		raw:               raw,
-		r:                 r,
-		meta:              meta,
-		in:                in,
-		out:               out,
-		cfg:               cfg,
-		remove:            remove,
-		closed:            make(chan struct{}),
-		inbox:             make(chan []packet.Packet, 4),
-		remote:            meta.remoteAddr(raw.RemoteAddr()),
-		resources:         cfg.resources,
-		resourcesRequired: cfg.resourcesRequired,
+		raw:    raw,
+		r:      r,
+		meta:   meta,
+		in:     in,
+		out:    out,
+		cfg:    cfg,
+		remove: remove,
+		closed: make(chan struct{}),
+		inbox:  make(chan []packet.Packet, 4),
+		remote: meta.remoteAddr(raw.RemoteAddr()),
 	}
 	c.chunkRadius.Store(8)
 	return c
@@ -75,6 +65,7 @@ func (c *Conn) start() {
 }
 
 func (c *Conn) readLoop() {
+	pool := packet.NewClientPool()
 	window := time.Now()
 	packetCount := 0
 	for {
@@ -95,7 +86,7 @@ func (c *Conn) readLoop() {
 		}
 		switch id {
 		case ForwardPacketID:
-			packets, err := decodeBatch(payload, maxBatchBytes, c.shieldID.Load())
+			packets, err := decodeBatch(payload, maxBatchBytes, c.shieldID.Load(), pool)
 			if err != nil {
 				c.cfg.Log.Debug("rejected malformed forwarded Bedrock batch", "remote", c.remote.String(), "error", err)
 				c.Close()
@@ -244,7 +235,6 @@ func (c *Conn) StartGameContext(ctx context.Context, data minecraft.GameData) er
 	if !c.started.CompareAndSwap(false, true) {
 		return errors.New("Transport game already started")
 	}
-	c.gameData = data
 	for _, item := range data.Items {
 		if item.Name == "minecraft:shield" {
 			c.shieldID.Store(int32(item.RuntimeID))
@@ -256,10 +246,15 @@ func (c *Conn) StartGameContext(ctx context.Context, data minecraft.GameData) er
 	if err := c.sendPacket(&packet.PlayStatus{Status: packet.PlayStatusLoginSuccess}); err != nil {
 		return err
 	}
-	if err := c.sendResourcePackInfo(); err != nil {
+	// TransportLoginPacketFilter terminates pack negotiation on Waterdog.
+	// Send the bootstrap sequence without waiting for filtered client replies.
+	if err := c.sendPacket(&packet.ResourcePacksInfo{}); err != nil {
 		return err
 	}
-	if err := c.waitResourcePacks(spawnCtx); err != nil {
+	if err := c.sendPacket(&packet.ResourcePackStack{
+		BaseGameVersion: protocol.CurrentVersion,
+		Experiments:     []protocol.ExperimentData{{Name: "cameras", Enabled: true}},
+	}); err != nil {
 		return err
 	}
 	if err := c.sendStartGame(data); err != nil {
@@ -374,155 +369,6 @@ func (c *Conn) sendStartGame(data minecraft.GameData) error {
 	return c.Flush()
 }
 
-func (c *Conn) sendResourcePackInfo() error {
-	info := &packet.ResourcePacksInfo{TexturePackRequired: c.resourcesRequired}
-	for _, pack := range c.resources {
-		x := protocol.TexturePackInfo{
-			UUID:        pack.UUID(),
-			Version:     pack.Version(),
-			Size:        uint64(pack.Len()),
-			DownloadURL: pack.DownloadURL(),
-			HasScripts:  pack.HasScripts(),
-		}
-		if pack.Encrypted() {
-			x.ContentKey = pack.ContentKey()
-			x.ContentIdentity = pack.Manifest().Header.UUID.String()
-		}
-		info.TexturePacks = append(info.TexturePacks, x)
-	}
-	return c.sendPacket(info)
-}
-
-func (c *Conn) waitResourcePacks(ctx context.Context) error {
-	for {
-		pk, err := c.nextPacket(ctx)
-		if err != nil {
-			return fmt.Errorf("wait for resource packs: %w", err)
-		}
-		switch p := pk.(type) {
-		case *packet.ResourcePackClientResponse:
-			switch p.Response {
-			case packet.PackResponseRefused:
-				return errors.New("client refused the server resource pack")
-			case packet.PackResponseSendPacks:
-				c.downloadPacks = nil
-				c.downloadIndex = 0
-				c.downloadChunk = 0
-				for _, id := range p.PacksToDownload {
-					pack, err := c.findResourcePack(id)
-					if err != nil {
-						return err
-					}
-					c.downloadPacks = append(c.downloadPacks, pack)
-				}
-				if len(c.downloadPacks) == 0 {
-					return errors.New("client requested an empty resource pack list")
-				}
-				if err := c.sendResourcePackDataInfo(); err != nil {
-					return err
-				}
-			case packet.PackResponseAllPacksDownloaded:
-				stack := &packet.ResourcePackStack{
-					TexturePackRequired: c.resourcesRequired,
-					BaseGameVersion:     protocol.CurrentVersion,
-					Experiments: []protocol.ExperimentData{
-						{Name: "cameras", Enabled: true},
-					},
-				}
-				for _, pack := range c.resources {
-					stack.TexturePacks = append(stack.TexturePacks, protocol.StackResourcePack{
-						UUID:    pack.UUID().String(),
-						Version: pack.Version(),
-					})
-				}
-				if err := c.sendPacket(stack); err != nil {
-					return err
-				}
-			case packet.PackResponseCompleted:
-				return nil
-			default:
-				return fmt.Errorf("unknown resource pack response %d", p.Response)
-			}
-		case *packet.ResourcePackChunkRequest:
-			if err := c.sendResourcePackChunk(p); err != nil {
-				return err
-			}
-		default:
-			if len(c.early) >= 2048 {
-				return errors.New("too many packets arrived before spawn completed")
-			}
-			c.early = append(c.early, pk)
-		}
-	}
-}
-
-func (c *Conn) findResourcePack(id string) (*resource.Pack, error) {
-	uuidVersion, _, _ := strings.Cut(id, "_")
-	for _, pack := range c.resources {
-		if pack.UUID().String() == uuidVersion {
-			return pack, nil
-		}
-	}
-	return nil, fmt.Errorf("client requested unknown resource pack %q", id)
-}
-
-func (c *Conn) sendResourcePackDataInfo() error {
-	pack := c.downloadPacks[c.downloadIndex]
-	chunkSize := uint32(1 << 20)
-	hash := pack.Checksum()
-	return c.sendPacket(&packet.ResourcePackDataInfo{
-		UUID:          pack.UUID().String() + "_" + pack.Version(),
-		DataChunkSize: chunkSize,
-		ChunkCount:    uint32(pack.DataChunkCount(int(chunkSize))),
-		Size:          uint64(pack.Len()),
-		Hash:          hash[:],
-		PackType:      packet.ResourcePackTypeResources,
-	})
-}
-
-func (c *Conn) sendResourcePackChunk(req *packet.ResourcePackChunkRequest) error {
-	if c.downloadIndex >= len(c.downloadPacks) {
-		return errors.New("unexpected resource pack chunk request")
-	}
-	pack := c.downloadPacks[c.downloadIndex]
-	chunkSize := uint64(1 << 20)
-	if !strings.HasPrefix(req.UUID, pack.UUID().String()+"_") {
-		return errors.New("resource pack chunk UUID does not match")
-	}
-	if req.ChunkIndex < 0 || uint32(req.ChunkIndex) != c.downloadChunk {
-		return fmt.Errorf("resource pack chunk out of order: got %d, want %d", req.ChunkIndex, c.downloadChunk)
-	}
-	offset := uint64(req.ChunkIndex) * chunkSize
-	if offset >= uint64(pack.Len()) {
-		return errors.New("resource pack chunk offset is out of range")
-	}
-	size := min(chunkSize, uint64(pack.Len())-offset)
-	data := make([]byte, int(size))
-	n, err := pack.ReadAt(data, int64(offset))
-	if err != nil && err != io.EOF {
-		return err
-	}
-	data = data[:n]
-	err = c.sendPacket(&packet.ResourcePackChunkData{
-		UUID:       req.UUID,
-		ChunkIndex: uint32(req.ChunkIndex),
-		DataOffset: offset,
-		Data:       data,
-	})
-	if err != nil {
-		return err
-	}
-	c.downloadChunk++
-	if offset+uint64(n) >= uint64(pack.Len()) {
-		c.downloadIndex++
-		c.downloadChunk = 0
-		if c.downloadIndex < len(c.downloadPacks) {
-			return c.sendResourcePackDataInfo()
-		}
-	}
-	return nil
-}
-
 func (c *Conn) IdentityData() login.IdentityData {
 	return c.meta.Identity
 }
@@ -552,13 +398,23 @@ func (c *Conn) Flush() error {
 }
 
 func (c *Conn) ReadPacket() (packet.Packet, error) {
+	return c.ReadPacketContext(context.Background())
+}
+
+// Done is closed when the Transport link closes, including during spawn.
+func (c *Conn) Done() <-chan struct{} { return c.closed }
+
+// ReadPacketContext permits a session adapter to service periodic work while
+// the client is idle. Cancelling a read leaves the connection and queue intact.
+// As with ReadPacket, callers must use a single reader per connection.
+func (c *Conn) ReadPacketContext(ctx context.Context) (packet.Packet, error) {
 	for {
 		if len(c.early) > 0 {
 			pk := c.early[0]
 			c.early = c.early[1:]
 			return pk, nil
 		}
-		pk, err := c.nextPacket(context.Background())
+		pk, err := c.nextPacket(ctx)
 		if err != nil {
 			return nil, err
 		}

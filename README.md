@@ -9,8 +9,17 @@
 | Component | Version |
 |---|---|
 | Go | 1.27.3 (`go` directive in `go.mod`) |
-| Dragonfly | `v0.11.7-0.20261107232451-0f9a3a573626` (upstream commit `0f9a3a5736267db60bf46e92d408f81be1de9a64`) |
-| Gophertunnel | `v1.63.0`, Bedrock protocol 2225 / client version 1.26.60 |
+| Dragonfly | [`v0.11.7-0.20261223100116-0c07324ab0b8`](https://github.com/df-mc/dragonfly/commit/0c07324ab0b81a36fd4db54c55d3ed72ebc403cb) |
+| Gophertunnel | `v1.64.0`, Bedrock protocol 2259 / client version 1.26.70 |
+
+Each binary speaks one Bedrock protocol. The optional [2225 module file](compat/2225.mod)
+pins Dragonfly `0f9a3a573626` and gophertunnel `v1.63.0` for Bedrock 1.26.60.
+Run separate listeners on different ports when serving both client versions.
+
+```sh
+go test "-modfile=compat/2225.mod" ./...
+go build "-modfile=compat/2225.mod" -o transport-df-2225 ./cmd/transport-df
+```
 
 ## Architecture
 
@@ -42,7 +51,7 @@ sequenceDiagram
     C-->>W: Encrypted ForwardPacket
 ```
 
-Each forwarded connection has its own encryption state, player address and `Conn`. Dragonfly owns sessions and world transactions; the adapter only implements `session.Conn`, and packet handling stays in Dragonfly's session loop. `StartGameContext` performs the Bedrock resource-pack and initial spawn exchange before regular packet handling begins.
+Each forwarded connection has its own encryption state, player address and `Conn`. Dragonfly owns sessions and world transactions. Waterdog filters client pack replies on Transport, so the backend sends the pack bootstrap and proceeds to `StartGame` immediately. Host any required resource packs on Waterdog. The backend still waits for the chunk radius and local player initialisation.
 
 The listener accepts only authenticated Transport peers. Do not expose it to Bedrock clients, and keep it on a private interface behind a firewall.
 
@@ -65,7 +74,12 @@ The handshake authenticates both peers before login metadata is accepted. HKDF-S
 
 ## Compression
 
-`ForwardPacket` carries a Bedrock batch decoded and encoded with gophertunnel's packet encoder, decoder and registry. Incoming batches may use raw DEFLATE (`0x00`), Zstandard (`0xfe`) or no compression (`0xff`). The `compression` setting selects the format of batches sent to WaterdogPE: `zlib` (raw DEFLATE), `zstd` or `none`. Waterdog and Dragonfly must use compatible settings.
+`ForwardPacket` starts with exactly one compression byte. Transport has already framed the batch, so it has no additional RakNet header. The accepted formats are raw DEFLATE (`0x00`), Zstandard (`0xfe`) and uncompressed (`0xff`). The `compression` setting selects the outbound format. Both endpoints must support it.
+
+Keep the default `zlib` for older or mixed Transport installations. Selecting
+`zstd` for backend replies requires Transport-WD with inbound Zstandard support
+and `use-zstd: true`. The updated proxy limits decoded Zstandard batches to
+2 MiB and recompresses the result for each Bedrock client.
 
 ## Configuration
 
@@ -74,6 +88,7 @@ Copy [`transport.example.toml`](transport.example.toml) to `transport.toml`, or 
 ```toml
 address = "127.0.0.1:19133"
 secret-env = "SOUHI_TRANSPORT_SECRET"
+enable-souhi = false
 handshake-timeout-seconds = 5
 spawn-timeout-seconds = 60
 max-frame-bytes = 2097152
@@ -99,6 +114,42 @@ Dragonfly's own settings are read from `config.toml` (or `DRAGONFLY_CONFIG`); a 
 
 4. Add the backend to WaterdogPE's Transport configuration as a TCP server with the same address and secret.
 
+## Souhi-DF
+
+Set `enable-souhi = true` only behind WaterdogPE with Souhi and Transport installed.
+Omitting the setting keeps the Transport-only behaviour. The launcher includes
+the [Souhi-DF package](https://github.com/souhiac/souhi-df). No separate plugin loader is required.
+
+For a custom Dragonfly server, use the same bridge instance when opening the
+Transport listener and attaching players inside `Server.Accept`.
+
+```go
+var bridge souhidf.Bridge
+conf.Listeners = []func(server.Config) (server.Listener, error){
+    bridge.Wrap(transport.ListenerFunc(listenerConfig)),
+}
+srv := conf.New()
+srv.Listen()
+for p := range srv.Accept() {
+    if !bridge.Attach(p) {
+        p.Disconnect("Souhi connection unavailable.")
+    }
+}
+```
+
+Import `github.com/souhiac/souhi-df` as `souhidf`.
+The default grant list is empty. A host that resolves staff permissions can
+pass those names to `bridge.Attach(p, grants...)` on join. The bridge never
+replaces the game's player handler or installs global packet definitions.
+
+The companion uses the eight Souhi IDs from `0x1f8` through `0x1ff`.
+It handles hotbar selection, attacks, entity interactions, main-hand use,
+block use and release. A processed result confirms dispatch to Dragonfly.
+The game's event handlers can still cancel the action. Unsupported offhand
+actions are rejected and inventory is refreshed. Ground state stays under
+Dragonfly's control. Block and sub-chunk recovery only reads watched terrain.
+World changes require a matching ready exchange within 20 seconds.
+
 ## Build and tests
 
 Requirement: the Go version in `go.mod`.
@@ -114,13 +165,20 @@ Format Go sources with `gofmt`. GitHub Actions checks formatting and runs these 
 
 ## Validation
 
-- Unit tests and the in-process TCP listener tests pass.
-- An isolated Dragonfly server starts with the Transport TCP listener.
-- Not yet verified: a WaterdogPE connection through this backend, and live gameplay.
+- [Souhi-DF's codec tests](https://github.com/souhiac/souhi-df/blob/main/protocol_test.go)
+  use the same byte fixtures as SouhiPM and SouhiPNX.
+- `go test -run TestSouhiDragonflySession -v ./transport` launches a Dragonfly
+  server with a temporary loopback Transport peer. It checks spawn, inventory,
+  all six actions, block and sub-chunk refresh, rotation after teleportation,
+  a switch between two Overworlds and a switch to the Nether. Both switches
+  check the order of the world announcement, native updates and ready response.
+- The automated peer is a test fixture. A complete WaterdogPE session with an
+  authenticated retail client still needs an in-game check.
 
 ## Releases
 
-GitHub Actions runs `go test`, `go test -race`, `go vet` and `go build` on pushes and pull requests to `main`, then uploads `dist/transport-df` as a build artifact. Pushing a `v*` tag triggers a separate release workflow that tests, builds and attaches `transport-df` to the GitHub release.
+The build and release workflows also test protocol 2225. The published binary
+uses the default module file for 2259. Build 2225 separately as shown above.
 
 ## License
 

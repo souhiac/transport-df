@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/df-mc/dragonfly/server"
-	"github.com/sandertv/gophertunnel/minecraft/resource"
 )
 
 // Config contains options for the Dragonfly Transport v2 listener.
@@ -23,8 +22,6 @@ type Config struct {
 	MaxPacketsPerSecond int
 	Compression         string
 	Log                 *slog.Logger
-	resources           []*resource.Pack
-	resourcesRequired   bool
 	allower             server.Allower
 	maxPlayers          int
 }
@@ -87,8 +84,9 @@ func ListenerFunc(c Config) func(server.Config) (server.Listener, error) {
 		if c.Log == nil {
 			c.Log = conf.Log
 		}
-		c.resources = conf.Resources
-		c.resourcesRequired = conf.ResourcesRequired
+		if len(conf.Resources) != 0 && c.Log != nil {
+			c.Log.Warn("Transport uses Waterdog's resource packs; configure these packs on the proxy", "packs", len(conf.Resources))
+		}
 		c.allower = conf.Allower
 		c.maxPlayers = conf.MaxPlayers
 		return Listen(c)
