@@ -9,7 +9,7 @@ require (
 	github.com/klauspost/compress v1.20.5
 	github.com/pelletier/go-toml v1.9.5
 	github.com/sandertv/gophertunnel v1.64.0
-	github.com/souhiac/souhi-df v0.1.1
+	github.com/souhiac/souhi-df v0.1.2
 	golang.org/x/crypto v0.59.0
 )
 
